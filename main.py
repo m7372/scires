@@ -345,6 +345,47 @@ class Root(BoxLayout):
         self.set_status(message)
         self._info_popup('تحديث التطبيق', message)
 
+    def _download_update(self, url):
+        """Download the APK through Android Download Manager.
+
+        Android shows download progress and a notification; tapping the completed
+        notification opens the package installer. The user still confirms install.
+        """
+        if platform != 'android':
+            self._open_url(url)
+            return
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            Context = autoclass('android.content.Context')
+            Uri = autoclass('android.net.Uri')
+            DownloadManager = autoclass('android.app.DownloadManager')
+            Environment = autoclass('android.os.Environment')
+
+            activity = PythonActivity.mActivity
+            manager = activity.getSystemService(Context.DOWNLOAD_SERVICE)
+            request = DownloadManager.Request(Uri.parse(url))
+            request.setTitle('Alameeere Scores - تحديث التطبيق')
+            request.setDescription('جارٍ تنزيل ملف التحديث')
+            request.setMimeType('application/vnd.android.package-archive')
+            request.setNotificationVisibility(
+                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+            )
+            request.setDestinationInExternalPublicDir(
+                Environment.DIRECTORY_DOWNLOADS, 'AlameeereScores-update.apk'
+            )
+            manager.enqueue(request)
+            self.set_status('بدأ تنزيل التحديث؛ افتح إشعار التنزيل عند اكتماله لتثبيته.')
+            self._info_popup(
+                'تنزيل التحديث',
+                'بدأ تنزيل التحديث في الخلفية. عند اكتماله اضغط إشعار التنزيل لتثبيت النسخة الجديدة. '                'قد يطلب Android السماح بتثبيت التطبيقات من هذا المصدر.'
+            )
+        except Exception as exc:
+            self._update_message(
+                'تعذر بدء التنزيل داخل التطبيق. سيتم فتح رابط التنزيل في المتصفح.\n' + str(exc)
+            )
+            self._open_url(url)
+
     def _offer_update(self, version, url, notes):
         self.set_status('تم العثور على إصدار منشور.')
         content = BoxLayout(orientation='vertical', padding=10, spacing=8)
@@ -361,7 +402,7 @@ class Root(BoxLayout):
         close = Button(text='لاحقاً')
         popup = Popup(title='تحديث Alameeere Scores', content=content,
                       size_hint=(.92,.55), title_color=(.9,.72,.3,1))
-        download.bind(on_release=lambda *_: (popup.dismiss(), self._open_url(url)))
+        download.bind(on_release=lambda *_: (popup.dismiss(), self._download_update(url)))
         close.bind(on_release=popup.dismiss)
         actions.add_widget(download)
         actions.add_widget(close)
