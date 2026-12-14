@@ -714,6 +714,7 @@ class Root(FloatLayout):
         anim.start(self)
         self._load_cache()
         Clock.schedule_once(lambda *_: self.refresh_data(), .15)
+        Clock.schedule_once(lambda *_: self.check_app_update(quiet=True), 4)
 
     # ---------- helpers ----------
     def ui(self, fn, *args):
@@ -937,8 +938,16 @@ class Root(FloatLayout):
             self.set_status('تعذر فتح الرابط على هذا الجهاز')
 
     # ---------- app update ----------
-    def check_app_update(self):
-        self.set_status('جارٍ التحقق من وجود تحديث...')
+    def check_app_update(self, quiet=False):
+        """quiet=True: silent check at start, only speaks up when an update exists."""
+        if getattr(self, '_updating', False):
+            return
+        if not quiet:
+            self.set_status('جارٍ التحقق من وجود تحديث...')
+
+        def say(msg):
+            if not quiet:
+                self.ui(self.set_status, msg)
 
         def work():
             try:
@@ -950,22 +959,22 @@ class Root(FloatLayout):
                                      'User-Agent': 'Alameeere-Scores-Android'})
                 except HTTPError as e:
                     if e.code == 404:
-                        self.ui(self.set_status, 'لا توجد تحديثات منشورة')
+                        say('لا توجد تحديثات منشورة')
                         return
                     raise
                 tag = (rel.get('tag_name') or '').lstrip('v')
                 if tag and not newer(tag, app_version()):
-                    self.ui(self.set_status, f'أنت على آخر إصدار ({tag})')
+                    say(f'أنت على آخر إصدار ({tag})')
                     return
                 apk = next((a for a in rel.get('assets') or []
                             if str(a.get('name', '')).lower().endswith('.apk')), None)
                 if not apk:
-                    self.ui(self.set_status, 'لا يوجد ملف تحديث في آخر إصدار')
+                    say('لا يوجد ملف تحديث في آخر إصدار')
                     return
                 size = apk.get('size', 0) / 1e6
                 self.ui(self._offer_update, tag or 'جديد', apk.get('browser_download_url'), size)
             except Exception:
-                self.ui(self.set_status, 'تعذر التحقق من التحديث')
+                say('تعذر التحقق من التحديث')
         self.run_bg(work)
 
     def _offer_update(self, version, url, size):
@@ -998,51 +1007,82 @@ class Root(FloatLayout):
             self._open_url(url)
             return
         try:
+            self._updating = True
             self._dl_id = self._android_download(url, f'AlameeereScores-{Clock.get_boottime():.0f}.apk',
                                                  'Alameeere Scores - تحديث', apk=True)
             self.set_status('جارٍ تنزيل التحديث...')
             Clock.schedule_interval(self._poll_update, 1.0)
         except Exception:
+            self._updating = False
             self.set_status('سيتم فتح رابط التحديث في المتصفح')
             self._open_url(url)
 
     def _poll_update(self, *_):
-        """When the download finishes, open Android's installer directly."""
+        """When the download finishes, hand the APK to Android's installer."""
         try:
             from jnius import autoclass
             PythonActivity = autoclass('org.kivy.android.PythonActivity')
             Context = autoclass('android.content.Context')
             DM = autoclass('android.app.DownloadManager')
             Query = autoclass('android.app.DownloadManager$Query')
-            Intent = autoclass('android.content.Intent')
-            act = PythonActivity.mActivity
-            manager = act.getSystemService(Context.DOWNLOAD_SERVICE)
+            manager = PythonActivity.mActivity.getSystemService(Context.DOWNLOAD_SERVICE)
             q = Query()
             q.setFilterById([self._dl_id])
             c = manager.query(q)
             if not c.moveToFirst():
                 c.close()
+                self._updating = False
+                self.set_status('أُلغي تنزيل التحديث')
                 return False
             status = c.getInt(c.getColumnIndex('status'))
             done = c.getLong(c.getColumnIndex('bytes_so_far'))
             total = c.getLong(c.getColumnIndex('total_size'))
             c.close()
             if status == DM.STATUS_SUCCESSFUL:
-                uri = manager.getUriForDownloadedFile(self._dl_id)
-                intent = Intent(Intent.ACTION_VIEW)
-                intent.setDataAndType(uri, 'application/vnd.android.package-archive')
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
-                act.startActivity(intent)
-                self.set_status('اضغط تثبيت لإكمال التحديث')
+                self._pending_apk = manager.getUriForDownloadedFile(self._dl_id)
+                self._install_pending()
                 return False
             if status == DM.STATUS_FAILED:
+                self._updating = False
                 self.set_status('فشل تنزيل التحديث - أعد المحاولة')
                 return False
             if total > 0:
                 self.set_status(f'جارٍ تنزيل التحديث...  {int(done * 100 / total)}%')
         except Exception:
+            self._updating = False
             self.set_status('افتح إشعار التنزيل لتثبيت التحديث')
             return False
+
+    def _install_pending(self):
+        """Open the system installer. Android 8+ first needs the user to allow
+        this app to install apps; we open that setting and retry on return."""
+        uri = getattr(self, '_pending_apk', None)
+        if uri is None:
+            return
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            Intent = autoclass('android.content.Intent')
+            Uri = autoclass('android.net.Uri')
+            BuildVersion = autoclass('android.os.Build$VERSION')
+            act = PythonActivity.mActivity
+            if BuildVersion.SDK_INT >= 26 and not act.getPackageManager().canRequestPackageInstalls():
+                Settings = autoclass('android.provider.Settings')
+                perm = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                              Uri.parse('package:' + act.getPackageName()))
+                act.startActivity(perm)
+                self.set_status('فعّل "السماح من هذا المصدر" ثم ارجع للتطبيق')
+                return
+            intent = Intent(Intent.ACTION_VIEW)
+            intent.setDataAndType(uri, 'application/vnd.android.package-archive')
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+            act.startActivity(intent)
+            self._pending_apk = None
+            self._updating = False
+            self.set_status('اضغط تثبيت لإكمال التحديث')
+        except Exception:
+            self._updating = False
+            self.set_status('افتح إشعار التنزيل لتثبيت التحديث')
 
 
 class AlameeereScoresApp(App):
@@ -1051,6 +1091,9 @@ class AlameeereScoresApp(App):
     bg_source = StringProperty('')
 
     def build(self):
+        # Textures need an OpenGL context. Kivy only opens the window after
+        # build() returns, so creating textures here crashed on start.
+        from kivy.core.window import Window  # noqa: F401  (opens the GL window)
         self.title = 'Alameeere Scores'
         self.icon = str(HERE / 'assets' / 'icon.png')
         self.bg_source = str(HERE / 'assets' / 'bg.jpg')
@@ -1061,6 +1104,11 @@ class AlameeereScoresApp(App):
 
     def on_pause(self):
         return True
+
+    def on_resume(self):
+        root = self.root
+        if root is not None and getattr(root, '_pending_apk', None) is not None:
+            Clock.schedule_once(lambda *_: root._install_pending(), .5)
 
 
 if __name__ == '__main__':

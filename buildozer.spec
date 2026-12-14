@@ -13,7 +13,7 @@ fullscreen = 0
 icon.filename = %(source.dir)s/assets/icon.png
 android.presplash_color = #070708
 
-android.permissions = INTERNET,ACCESS_NETWORK_STATE
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,REQUEST_INSTALL_PACKAGES
 android.api = 34
 android.minapi = 24
 android.ndk = 25b

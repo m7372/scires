@@ -75,6 +75,22 @@ jobs:
           sed -i "s/^version = .*/version = ${APP_VERSION}/" buildozer.spec
           echo "${APP_VERSION}" > version.txt
 
+      - name: Install fixed signing key
+        # Every APK must carry the same signature, otherwise Android refuses
+        # to install an update over the app that is already on the phone.
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.APK_SIGNING_KEYSTORE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret APK_SIGNING_KEYSTORE is missing; updates would not install."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+
       - name: Build APK
         shell: bash
         run: |
@@ -85,6 +101,17 @@ jobs:
           export APP_ANDROID_SDK_PATH="$SDK_DIR"
           buildozer -v android debug 2>&1 | tee build.log
           ls -la bin
+
+      - name: Check APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED="6e9f8fdc42ef668aad826c1cbfab4ea8ecb75d45f3d03a34d86095c6d1194334"
+          for apk in bin/*.apk; do
+            got=$("$SDK_DIR/build-tools/34.0.0/apksigner" verify --print-certs "$apk" | grep -m1 'SHA-256' | awk '{print $NF}')
+            echo "$apk -> $got"
+            [ "$got" = "$EXPECTED" ] || { echo "::error::APK is not signed with the fixed key"; exit 1; }
+          done
 
       - name: Show build errors
         if: failure()
