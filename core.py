@@ -168,52 +168,42 @@ def extract_match_details(url: str) -> dict:
     return {"title": title, "lines": lines, "video_targets": list(dict.fromkeys(targets))}
 
 
+_YT_EMBED = re.compile(r"youtube(?:-nocookie)?\.com/embed/([\w-]{6,})")
+
+
+def _watchable(url: str) -> bool:
+    u = url.lower()
+    return ("youtube.com/watch" in u or "youtu.be/" in u or "/embed/" in u
+            or ("x.com/" in u or "twitter.com/" in u) and "/status/" in u
+            or u.split("?")[0].endswith((".mp4", ".m3u8", ".webm")))
+
+
 def resolve_video_targets(page_url: str) -> list:
-    targets = [page_url]
-    if any(h in page_url for h in ("youtube.com", "youtu.be", "x.com", "twitter.com")):
-        return targets
+    """Real video links behind a YSSCORES video page, best first."""
+    if _watchable(page_url):
+        return [page_url]
     soup = _fetch_quiet(page_url)
-    if soup is None:
-        return targets
-    found = [f["src"] for f in soup.find_all("iframe", src=True)]
-    for video in soup.find_all("video"):
-        if video.get("src"):
-            found.append(video["src"])
-        found += [s["src"] for s in video.find_all("source", src=True)]
-    found += [a["href"] for a in soup.find_all("a", href=True)
-              if any(h in a["href"] for h in ("youtube.com/watch", "youtu.be/", "x.com/", "twitter.com/", ".mp4", ".m3u8"))]
+    found = []
+    if soup is not None:
+        found = [f["src"] for f in soup.find_all("iframe", src=True)]
+        for video in soup.find_all("video"):
+            if video.get("src"):
+                found.append(video["src"])
+            found += [s["src"] for s in video.find_all("source", src=True)]
+        found += [a["href"] for a in soup.find_all("a", href=True)]
+    out = []
     for src in found:
         full = urljoin(page_url, src)
-        if full not in targets:
-            targets.insert(0, full)
-    return targets
+        m = _YT_EMBED.search(full)
+        if m:
+            full = f"https://www.youtube.com/watch?v={m.group(1)}"
+        if _watchable(full) and full not in out:
+            out.append(full)
+    return out + [page_url]
 
 
-def download_video_from_url(page_url: str, label: str = "video", output_dir=None) -> Path:
-    # Imported only when needed: yt-dlp is large and slowed down app start.
-    try:
-        import yt_dlp
-    except ImportError:
-        raise RuntimeError("ميزة التنزيل غير متاحة في هذه النسخة.")
-
-    target_dir = Path(output_dir) if output_dir else Path("downloads")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = re.sub(r'[\\/*?:"<>|]+', "_", label).strip()[:60] or "video"
-    opts = {
-        "outtmpl": str(target_dir / f"{safe_name}_%(id)s.%(ext)s"),
-        # Single-file formats: Android has no ffmpeg to merge separate audio/video.
-        "format": "best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best",
-        "noplaylist": True,
-        "http_headers": HEADERS,
-        "quiet": True,
-        "no_warnings": True,
-    }
-    last = None
-    for target in resolve_video_targets(page_url):
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([target])
-            return target_dir
-        except Exception as exc:
-            last = exc
-    raise RuntimeError("تعذر تنزيل الفيديو من هذا الرابط." + (f" ({str(last)[:60]})" if last else ""))
+def resolve_direct_video(page_url: str, label: str = "video"):
+    """Returns (url, is_file). is_file=True means it can be downloaded directly."""
+    url = resolve_video_targets(page_url)[0]
+    is_file = url.lower().split("?")[0].endswith((".mp4", ".webm"))
+    return url, is_file

@@ -7,7 +7,7 @@ source.include_exts = py,kv,png,ttf,txt
 source.exclude_dirs = .github,__pycache__,bin,.buildozer
 source.exclude_patterns = core_original.py,README*,assets/icon-source.png
 version = 1.0.2
-requirements = python3,kivy,requests,urllib3,certifi,charset-normalizer,idna,beautifulsoup4,soupsieve,arabic-reshaper==3.0.0,python-bidi==0.4.2,six,yt-dlp
+requirements = python3,kivy,requests,urllib3,certifi,charset-normalizer,idna,beautifulsoup4,soupsieve,arabic-reshaper==3.0.0,python-bidi==0.4.2,six
 orientation = portrait
 fullscreen = 0
 icon.filename = %(source.dir)s/assets/icon.png

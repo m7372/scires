@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Alameeere Scores - Arabic Android client for YSSCORES."""
 import json
+import re
 import webbrowser
 from pathlib import Path
 from threading import Thread
@@ -29,7 +30,22 @@ LabelBase.register(name="Roboto",
                    fn_bold=str(FONTS / "Tajawal-Bold.ttf"))
 
 GOLD = (.68, .48, .12, 1)
+_DIAC = re.compile(r"[\u064B-\u0652\u0640]")
+
+
+def norm(s) -> str:
+    """Loose Arabic matching: ignore diacritics, hamza forms, taa marbuta."""
+    s = _DIAC.sub("", str(s or "")).lower().strip()
+    return s.translate(str.maketrans("أإآٱىة", "اااايه"))
 REPO = "m7372/scires"
+
+
+def newer(a: str, b: str) -> bool:
+    """True when version a is newer than version b (unknown b counts as older)."""
+    def parts(v):
+        return [int(x) for x in re.findall(r"\d+", v)]
+    pb = parts(b)
+    return not pb or parts(a) > pb
 
 
 def app_version() -> str:
@@ -152,18 +168,28 @@ KV = r'''
             size_hint_x: None
             width: dp(72)
             on_release: root.search_items(search.text)
-        TextInput:
-            id: search
-            hint_text: ar('ابحث عن فريق أو خبر...')
-            multiline: False
-            halign: 'right'
-            font_size: '15sp'
-            padding: dp(10), dp(12)
-            background_color: (.13,.13,.14,1)
-            foreground_color: (1,1,1,1)
-            cursor_color: (.87,.70,.34,1)
-            hint_text_color: (.65,.65,.65,1)
-            on_text_validate: root.search_items(self.text)
+        RelativeLayout:
+            TextInput:
+                id: search
+                hint_text: ar('ابحث عن فريق أو خبر...')
+                multiline: False
+                halign: 'right'
+                font_size: '15sp'
+                padding: dp(10), dp(12)
+                background_color: (.13,.13,.14,1)
+                foreground_color: (0,0,0,0)
+                cursor_color: (0,0,0,0)
+                selection_color: (0,0,0,0)
+                hint_text_color: (.65,.65,.65,1)
+                on_text_validate: root.search_items(self.text)
+            Label:
+                text: ar(search.text) + ('|' if search.focus else '')
+                font_size: '15sp'
+                color: (1,1,1,1)
+                halign: 'right'
+                valign: 'middle'
+                shorten: True
+                text_size: self.width - dp(20), self.height
     Label:
         text: ar(root.title_text)
         color: (.87,.70,.34,1)
@@ -262,8 +288,8 @@ class Root(BoxLayout):
             result = get_feed_data()
             fresh = {k: result.get(k) if isinstance(result.get(k), list) else [] for k in SECTIONS}
             self.ui(self._after_refresh, fresh)
-        except Exception:
-            self.ui(self._refresh_failed)
+        except Exception as exc:
+            self.ui(self._refresh_failed, str(exc)[:70])
 
     def _after_refresh(self, fresh):
         self.loading = False
@@ -272,58 +298,65 @@ class Root(BoxLayout):
         self._render()
         self.run_bg(self._save_cache)
 
-    def _refresh_failed(self):
+    def _refresh_failed(self, why=''):
         self.loading = False
         if any(self.data.values()):
             self.set_status('تعذر التحديث - تعرض آخر بيانات محفوظة')
         else:
-            self.set_status('تعذر الاتصال بالمصدر. تحقق من الإنترنت ثم أعد المحاولة.')
+            self.set_status('تعذر الاتصال بالمصدر: ' + why if why else 'تعذر الاتصال بالمصدر. تحقق من الإنترنت.')
         self._render()
 
     # ---------- list ----------
     def show_section(self, section):
         self.section = section
+        self.ids.search.focus = False
         self.query = ''
         self.ids.search.text = ''
         self._render()
 
     def search_items(self, query):
-        self.query = (query or '').strip().lower()
+        self.query = norm(query)
         self._render()
 
     def _render(self):
-        entries = self.data.get(self.section, [])
         if self.query:
-            entries = [x for x in entries
-                       if self.query in ' '.join(str(v) for v in x.values()).lower()]
+            words = self.query.split()
+            entries = [(sec, x) for sec in SECTIONS for x in self.data.get(sec, [])
+                       if all(w in norm(' '.join(str(v) for k, v in x.items() if k != 'url')) for w in words)]
+            title = f'نتائج البحث'
+        else:
+            entries = [(self.section, x) for x in self.data.get(self.section, [])]
+            title = SECTIONS[self.section]
         self.visible = entries[:MAX_ITEMS]
-        self.title_text = f'{SECTIONS[self.section]}  ({len(entries)})'
+        self.title_text = f'{title}  ({len(entries)})'
         if not self.visible:
             msg = 'لا توجد نتائج مطابقة.' if self.query else 'لا توجد بيانات حالياً. اضغط تحديث البيانات.'
             self.ids.rv.data = [{'raw': msg, 'index': -1}]
         else:
-            self.ids.rv.data = [{'raw': self._caption(it), 'index': i}
-                                for i, it in enumerate(self.visible)]
+            self.ids.rv.data = [{'raw': self._caption(sec, it, bool(self.query)), 'index': i}
+                                for i, (sec, it) in enumerate(self.visible)]
         self.ids.rv.scroll_y = 1
 
-    def _caption(self, item):
-        if self.section == 'matches':
+    def _caption(self, section, item, tag=False):
+        if section == 'matches':
             text = item.get('text') or f"{item.get('team1', '')} ضد {item.get('team2', '')}"
             score = item.get('score')
             text = text + (f'  |  {score}' if score and score not in text else '')
         else:
             text = item.get('title') or item.get('name') or item.get('url', 'عنصر')
+        if tag:
+            text = f'[{SECTIONS[section]}] ' + text
         return text if len(text) <= 110 else text[:107] + '...'
 
     def select_index(self, index):
         if not 0 <= index < len(self.visible):
             return
-        item = self.visible[index]
-        if self.section == 'matches':
+        section, item = self.visible[index]
+        if section == 'matches':
             self._load_match(item)
-        elif self.section == 'news':
+        elif section == 'news':
             self._load_news(item)
-        elif self.section == 'videos':
+        elif section == 'videos':
             self._video_actions(item)
         elif item.get('url'):
             self._open_url(item['url'])
@@ -366,7 +399,7 @@ class Root(BoxLayout):
         content = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(8))
         popup = Popup(title=ar('الفيديو'), content=content, size_hint=(.9, None), height=dp(250),
                       title_align='right', title_color=(.9, .72, .3, 1))
-        for title, cb in (('فتح صفحة الفيديو', lambda: self._open_url(item.get('url', ''))),
+        for title, cb in (('تشغيل الفيديو', lambda: self._play(item)),
                           ('تنزيل الفيديو', lambda: self._download(item))):
             b = self._gold_button(title)
             b.bind(on_release=lambda _, c=cb: (popup.dismiss(), c()))
@@ -376,26 +409,79 @@ class Root(BoxLayout):
         content.add_widget(close)
         popup.open()
 
+    def _play(self, item):
+        self.set_status('جارٍ فتح الفيديو...')
+
+        def work():
+            try:
+                from core import resolve_direct_video
+                url, _ = resolve_direct_video(item.get('url', ''))
+            except Exception:
+                url = item.get('url', '')
+            self.ui(self._open_url, url)
+            self.ui(self.set_status, '')
+        self.run_bg(work)
+
     def _open_url(self, url):
         if not url:
             return
         try:
-            webbrowser.open(url)
+            if platform == 'android':
+                from jnius import autoclass
+                Intent = autoclass('android.content.Intent')
+                Uri = autoclass('android.net.Uri')
+                PythonActivity = autoclass('org.kivy.android.PythonActivity')
+                intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                PythonActivity.mActivity.startActivity(intent)
+            else:
+                webbrowser.open(url)
         except Exception:
             self.set_status('تعذر فتح الرابط على هذا الجهاز')
 
+    def _android_download(self, url, filename, headers=None, title='Alameeere Scores', apk=False):
+        """Hand a file to Android's download manager: notification + public Downloads folder."""
+        from jnius import autoclass
+        PythonActivity = autoclass('org.kivy.android.PythonActivity')
+        Context = autoclass('android.content.Context')
+        Uri = autoclass('android.net.Uri')
+        Request = autoclass('android.app.DownloadManager$Request')
+        Environment = autoclass('android.os.Environment')
+        manager = PythonActivity.mActivity.getSystemService(Context.DOWNLOAD_SERVICE)
+        req = Request(Uri.parse(url))
+        for k, v in (headers or {}).items():
+            req.addRequestHeader(str(k), str(v))
+        req.setTitle(title)
+        if apk:
+            req.setMimeType('application/vnd.android.package-archive')
+        req.setNotificationVisibility(Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+        return manager.enqueue(req)
+
     def _download(self, item):
-        self.set_status('جارٍ تنزيل الفيديو...')
+        self.set_status('جارٍ تجهيز الفيديو...')
 
         def work():
             try:
-                from core import download_video_from_url
-                folder = Path(App.get_running_app().user_data_dir) / 'downloads'
-                download_video_from_url(item.get('url', ''), item.get('title', 'video'), output_dir=folder)
-                self.ui(self.set_status, 'اكتمل تنزيل الفيديو')
-            except Exception as exc:
-                self.ui(self.set_status, 'تعذر التنزيل: ' + str(exc)[:80])
+                from core import resolve_direct_video
+                url, is_file = resolve_direct_video(item.get('url', ''))
+            except Exception:
+                self.ui(self.set_status, 'تعذر الوصول لصفحة الفيديو')
+                return
+            if is_file and platform == 'android':
+                self.ui(self._start_video_download, url, item.get('title', 'video'))
+            else:
+                self.ui(self.set_status, 'هذا الفيديو على يوتيوب أو X ولا يسمح بالتنزيل - تم فتحه للمشاهدة')
+                self.ui(self._open_url, url)
         self.run_bg(work)
+
+    def _start_video_download(self, url, title):
+        name = re.sub(r'[\\/*?:"<>|]+', '_', title).strip()[:60] or 'video'
+        try:
+            self._android_download(url, name + '.mp4', title=name)
+            self.set_status('بدأ التنزيل - تجده في مجلد التنزيلات')
+        except Exception:
+            self.set_status('تعذر بدء التنزيل')
 
     def _info_popup(self, title, body):
         content = BoxLayout(orientation='vertical', padding=dp(8), spacing=dp(8))
@@ -423,12 +509,12 @@ class Root(BoxLayout):
                                  headers={'Accept': 'application/vnd.github+json',
                                           'User-Agent': 'Alameeere-Scores-Android'}, timeout=15)
                 if r.status_code == 404:
-                    self.ui(self._update_message, 'لا يوجد إصدار منشور حالياً.')
+                    self.ui(self._update_message, 'تعذر الوصول للتحديثات. يجب أن يكون مستودع التطبيق على GitHub عاماً.')
                     return
                 r.raise_for_status()
                 rel = r.json()
                 tag = (rel.get('tag_name') or '').lstrip('v')
-                if tag and tag == app_version():
+                if tag and not newer(tag, app_version()):
                     self.ui(self._update_message, f'أنت تستخدم آخر إصدار ({tag}).')
                     return
                 apk = next((a for a in rel.get('assets') or []
@@ -449,7 +535,7 @@ class Root(BoxLayout):
         self.set_status('يوجد إصدار جديد')
         content = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(8))
         content.add_widget(ArLabel(raw=f'الإصدار الحالي: {app_version()}\nالإصدار المتاح: {version}\n\n'
-                                       'بعد اكتمال التنزيل اضغط الإشعار ووافق على التثبيت.',
+                                       'بعد اكتمال التنزيل تفتح شاشة التثبيت تلقائياً.',
                                    halign='right', color=(.95, .93, .86, 1)))
         row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         later = Button(text=ar('لاحقاً'))
@@ -468,25 +554,51 @@ class Root(BoxLayout):
             self._open_url(url)
             return
         try:
-            from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            Context = autoclass('android.content.Context')
-            Uri = autoclass('android.net.Uri')
-            DownloadManager = autoclass('android.app.DownloadManager')
-            Request = autoclass('android.app.DownloadManager$Request')
-            Environment = autoclass('android.os.Environment')
-            manager = PythonActivity.mActivity.getSystemService(Context.DOWNLOAD_SERVICE)
-            req = Request(Uri.parse(url))
-            req.setTitle('Alameeere Scores')
-            req.setDescription('Downloading update')
-            req.setMimeType('application/vnd.android.package-archive')
-            req.setNotificationVisibility(Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, 'AlameeereScores-update.apk')
-            manager.enqueue(req)
-            self.set_status('بدأ تنزيل التحديث - افتح الإشعار عند اكتماله')
+            self._dl_id = self._android_download(url, 'AlameeereScores-update.apk', apk=True,
+                                                 title='Alameeere Scores - تحديث')
+            self.set_status('جارٍ تنزيل التحديث...')
+            Clock.schedule_interval(self._poll_update, 1.5)
         except Exception:
             self.set_status('سيتم فتح رابط التحديث في المتصفح')
             self._open_url(url)
+
+    def _poll_update(self, *_):
+        """When the download finishes, open Android's installer directly."""
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            Context = autoclass('android.content.Context')
+            DM = autoclass('android.app.DownloadManager')
+            Query = autoclass('android.app.DownloadManager$Query')
+            Intent = autoclass('android.content.Intent')
+            act = PythonActivity.mActivity
+            manager = act.getSystemService(Context.DOWNLOAD_SERVICE)
+            q = Query()
+            q.setFilterById([self._dl_id])
+            c = manager.query(q)
+            if not c.moveToFirst():
+                c.close()
+                return False
+            status = c.getInt(c.getColumnIndex('status'))
+            done = c.getLong(c.getColumnIndex('bytes_so_far'))
+            total = c.getLong(c.getColumnIndex('total_size'))
+            c.close()
+            if status == DM.STATUS_SUCCESSFUL:
+                uri = manager.getUriForDownloadedFile(self._dl_id)
+                intent = Intent(Intent.ACTION_VIEW)
+                intent.setDataAndType(uri, 'application/vnd.android.package-archive')
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK)
+                act.startActivity(intent)
+                self.set_status('اضغط تثبيت لإكمال التحديث')
+                return False
+            if status == DM.STATUS_FAILED:
+                self.set_status('فشل تنزيل التحديث - أعد المحاولة')
+                return False
+            if total > 0:
+                self.set_status(f'جارٍ تنزيل التحديث... {int(done * 100 / total)}%')
+        except Exception:
+            self.set_status('اكتمل التنزيل؟ افتح الإشعار لتثبيت التحديث')
+            return False
 
     def about(self):
         self._info_popup('حول Alameeere Scores',
