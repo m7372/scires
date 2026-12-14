@@ -12,9 +12,22 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Verify Java
+        run: |
+          java -version
+          echo "JAVA_HOME=$JAVA_HOME"
+          test "$(java -version 2>&1 | head -n 1 | grep -c '17')" -eq 1
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -24,40 +37,55 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip \
+          sudo apt-get install -y git zip unzip python3-pip \
             autoconf libtool pkg-config zlib1g-dev libncurses5-dev \
             libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
           python -m pip install --upgrade pip
           python -m pip install "Cython<3" "buildozer==1.5.0"
 
-      # Install a known stable SDK build-tools version before Buildozer starts.
-      # This avoids Buildozer selecting the unavailable 38.0.0rc1 package.
       - name: Install pinned Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
+
           SDK="$HOME/.buildozer/android/platform/android-sdk"
+
           mkdir -p "$SDK/cmdline-tools"
           cd "$RUNNER_TEMP"
-          curl -fsSLo commandlinetools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+
+          curl -fsSLo commandlinetools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+
           mkdir -p cmdline-tools-unpacked
           unzip -q commandlinetools.zip -d cmdline-tools-unpacked
+
           rm -rf "$SDK/cmdline-tools/latest"
-          mv cmdline-tools-unpacked/cmdline-tools "$SDK/cmdline-tools/latest"
+
+          mv cmdline-tools-unpacked/cmdline-tools \
+            "$SDK/cmdline-tools/latest"
+
           export ANDROID_HOME="$SDK"
           export ANDROID_SDK_ROOT="$SDK"
-          export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+          export PATH="$JAVA_HOME/bin:$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+
+          java -version
+
           yes | sdkmanager --sdk_root="$SDK" --licenses >/dev/null || true
+
           sdkmanager --sdk_root="$SDK" \
-            "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
           echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: |
-          # Use the SDK above and do not let Buildozer upgrade to a preview build-tools.
+          java -version
           buildozer -v android debug
 
       - name: Upload APK artifact
