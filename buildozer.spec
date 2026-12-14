@@ -10,17 +10,15 @@ orientation = portrait
 fullscreen = 0
 icon.filename = %(source.dir)s/assets/icon.png
 
-# Network access and Android compatibility
 android.permissions = INTERNET,ACCESS_NETWORK_STATE
 android.api = 35
 android.sdk_path = /home/runner/.buildozer/android/platform/android-sdk
 android.skip_update = True
-android.minapi = 23
+android.minapi = 24
 android.ndk = 25b
 android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
 
-# python-for-android
 p4a.branch = develop
 
 [buildozer]
