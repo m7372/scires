@@ -23,27 +23,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify Java
-        run: |
-          java -version
-          echo "JAVA_HOME=$JAVA_HOME"
-          test "$(java -version 2>&1 | head -n 1 | grep -c '17')" -eq 1
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install system dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip python3-pip \
-            autoconf libtool pkg-config zlib1g-dev libncurses5-dev \
-            libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+          sudo apt-get install -y \
+            git zip unzip curl \
+            autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev \
+            libncursesw5-dev libtinfo5 \
+            cmake libffi-dev libssl-dev
+
           python -m pip install --upgrade pip
           python -m pip install "Cython<3" "buildozer==1.5.0"
 
-      - name: Install pinned Android SDK packages
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -51,13 +49,16 @@ jobs:
           SDK="$HOME/.buildozer/android/platform/android-sdk"
 
           mkdir -p "$SDK/cmdline-tools"
+
           cd "$RUNNER_TEMP"
 
           curl -fsSLo commandlinetools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 
           mkdir -p cmdline-tools-unpacked
-          unzip -q commandlinetools.zip -d cmdline-tools-unpacked
+
+          unzip -q commandlinetools.zip \
+            -d cmdline-tools-unpacked
 
           rm -rf "$SDK/cmdline-tools/latest"
 
@@ -66,36 +67,47 @@ jobs:
 
           export ANDROID_HOME="$SDK"
           export ANDROID_SDK_ROOT="$SDK"
-          export PATH="$JAVA_HOME/bin:$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+          export PATH="$JAVA_HOME/bin:$SDK/cmdline-tools/latest/bin:$PATH"
 
-          java -version
-
-          yes | sdkmanager --sdk_root="$SDK" --licenses >/dev/null || true
+          yes | sdkmanager --sdk_root="$SDK" --licenses || true
 
           sdkmanager --sdk_root="$SDK" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
+          # Buildozer compatibility path
+          mkdir -p "$SDK/tools/bin"
+
+          ln -sf \
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK/tools/bin/sdkmanager"
+
+          ln -sf \
+            "$SDK/cmdline-tools/latest/bin/avdmanager" \
+            "$SDK/tools/bin/avdmanager"
+
+          # Verify SDK manager
+          test -x "$SDK/tools/bin/sdkmanager"
+          "$SDK/tools/bin/sdkmanager" --version
+
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-
-          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: |
           java -version
+
           buildozer -v android debug
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Alameeere-Scores-APK
           path: bin/*.apk
           if-no-files-found: error
 
-      - name: Publish APK release for in-app updates
+      - name: Publish APK release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
