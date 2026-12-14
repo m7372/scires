@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import re
 import webbrowser
+import requests
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -122,6 +123,9 @@ KV = r'''
         GoldButton:
             text: '⟳  تحديث البيانات'
             on_release: root.refresh_data()
+        GoldButton:
+            text: 'تحديث التطبيق'
+            on_release: root.check_app_update()
 '''
 
 SECTIONS = {
@@ -305,6 +309,63 @@ class Root(BoxLayout):
         popup = Popup(title=title, content=content, size_hint=(.94,.84),
                       title_color=(.9,.72,.3,1), separator_color=(.7,.5,.15,1))
         close.bind(on_release=popup.dismiss)
+        popup.open()
+
+    def check_app_update(self):
+        """Check the latest GitHub Release and offer its APK download."""
+        self.set_status('جارٍ التحقق من وجود تحديث للتطبيق...')
+
+        def work():
+            try:
+                response = requests.get(
+                    'https://api.github.com/repos/m7372/scires/releases/latest',
+                    headers={'Accept': 'application/vnd.github+json',
+                             'User-Agent': 'Alameeere-Scores-Android'},
+                    timeout=20,
+                )
+                response.raise_for_status()
+                release = response.json()
+                assets = release.get('assets') or []
+                apk = next((a for a in assets if str(a.get('name', '')).lower().endswith('.apk')), None)
+                if not apk:
+                    Clock.schedule_once(lambda *_: self._update_message(
+                        'لا يوجد ملف APK في آخر إصدار منشور حالياً.'), 0)
+                    return
+                tag = release.get('tag_name') or 'إصدار جديد'
+                url = apk.get('browser_download_url') or release.get('html_url')
+                notes = (release.get('body') or '').strip()[:700]
+                Clock.schedule_once(lambda *_: self._offer_update(tag, url, notes), 0)
+            except Exception:
+                Clock.schedule_once(lambda *_: self._update_message(
+                    'تعذر التحقق من التحديث. تحقق من الإنترنت وحاول مرة أخرى.'), 0)
+
+        Thread(target=work, daemon=True).start()
+
+    def _update_message(self, message):
+        self.set_status(message)
+        self._info_popup('تحديث التطبيق', message)
+
+    def _offer_update(self, version, url, notes):
+        self.set_status('تم العثور على إصدار منشور.')
+        content = BoxLayout(orientation='vertical', padding=10, spacing=8)
+        text = f'الإصدار المتاح: {version}\n\n'
+        if notes:
+            text += notes + '\n\n'
+        text += 'سيتم فتح رابط ملف APK في المتصفح، وبعد تنزيله وافق على التثبيت من Android.'
+        label = Label(text=text, color=(.95,.93,.86,1), halign='right', valign='middle')
+        label.bind(size=lambda inst, size: setattr(inst, 'text_size', (size[0]-12, None)))
+        content.add_widget(label)
+        actions = BoxLayout(size_hint_y=None, height=46, spacing=8)
+        download = Button(text='تنزيل التحديث', background_normal='',
+                          background_color=(.68,.48,.12,1), color=(0,0,0,1))
+        close = Button(text='لاحقاً')
+        popup = Popup(title='تحديث Alameeere Scores', content=content,
+                      size_hint=(.92,.55), title_color=(.9,.72,.3,1))
+        download.bind(on_release=lambda *_: (popup.dismiss(), self._open_url(url)))
+        close.bind(on_release=popup.dismiss)
+        actions.add_widget(download)
+        actions.add_widget(close)
+        content.add_widget(actions)
         popup.open()
 
     def about(self):
