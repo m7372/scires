@@ -8,11 +8,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: alameeere-scores-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,86 +31,47 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
+      - name: Cache Android build environment
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-alameeere-scores-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            ${{ runner.os }}-alameeere-scores-
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            git zip unzip curl \
-            autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev \
-            libncursesw5-dev libtinfo5 \
-            cmake libffi-dev libssl-dev
-
+          sudo apt-get install -y git zip unzip autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake \
+            libffi-dev libssl-dev
           python -m pip install --upgrade pip
           python -m pip install "Cython<3" "buildozer==1.5.0"
 
-      - name: Install Android SDK
+      - name: Build APK
         shell: bash
         run: |
           set -euo pipefail
-
-          SDK="$HOME/.buildozer/android/platform/android-sdk"
-
-          mkdir -p "$SDK/cmdline-tools"
-
-          cd "$RUNNER_TEMP"
-
-          curl -fsSLo commandlinetools.zip \
-            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-
-          mkdir -p cmdline-tools-unpacked
-
-          unzip -q commandlinetools.zip \
-            -d cmdline-tools-unpacked
-
-          rm -rf "$SDK/cmdline-tools/latest"
-
-          mv cmdline-tools-unpacked/cmdline-tools \
-            "$SDK/cmdline-tools/latest"
-
-          export ANDROID_HOME="$SDK"
-          export ANDROID_SDK_ROOT="$SDK"
-          export PATH="$JAVA_HOME/bin:$SDK/cmdline-tools/latest/bin:$PATH"
-
-          yes | sdkmanager --sdk_root="$SDK" --licenses || true
-
-          sdkmanager --sdk_root="$SDK" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-          # Buildozer compatibility path
-          mkdir -p "$SDK/tools/bin"
-
-          ln -sf \
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" \
-            "$SDK/tools/bin/sdkmanager"
-
-          ln -sf \
-            "$SDK/cmdline-tools/latest/bin/avdmanager" \
-            "$SDK/tools/bin/avdmanager"
-
-          # Verify SDK manager
-          test -x "$SDK/tools/bin/sdkmanager"
-          "$SDK/tools/bin/sdkmanager" --version
-
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-
-      - name: Build debug APK
-        run: |
-          java -version
-
+          # GitHub runners export a system NDK (often r27). It overrides
+          # Buildozer's requested r25b and breaks python-for-android recipes.
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK_LATEST_HOME
+          export ANDROID_HOME="$HOME/.buildozer/android/platform/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
           buildozer -v android debug
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Alameeere-Scores-APK
           path: bin/*.apk
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Publish APK release
+      - name: Publish APK release for in-app updates
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
