@@ -5,9 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin
 
-import requests
-from bs4 import BeautifulSoup
+import gzip
+import ssl
+import json
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
+from bs4 import BeautifulSoup
 BASE_URL = "https://www.ysscores.com"
 ENDPOINTS = {
     "fixtures": f"{BASE_URL}/ar/fixtures",
@@ -26,11 +30,30 @@ HEADERS = {
 }
 TIMEOUT = 12
 
-_session = requests.Session()
-_session.headers.update(HEADERS)
-_adapter = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=1)
-_session.mount("https://", _adapter)
-_session.mount("http://", _adapter)
+# Standard library only: requests pulled in compiled helper libraries that
+# were built for the wrong processor and broke every network call on Android.
+try:
+    import certifi
+    _CTX = ssl.create_default_context(cafile=certifi.where())
+except Exception:
+    _CTX = ssl.create_default_context()
+
+
+def http_get(url: str, headers=None, timeout=TIMEOUT) -> bytes:
+    h = dict(HEADERS)
+    h["Accept-Encoding"] = "gzip"
+    h.update(headers or {})
+    url = quote(url, safe=":/?&=%#+,;@!$*'()~")  # Arabic paths in news links
+    with urlopen(Request(url, headers=h), timeout=timeout, context=_CTX) as resp:
+        data = resp.read()
+        if resp.headers.get("Content-Encoding") == "gzip":
+            data = gzip.decompress(data)
+        return data
+
+
+def http_json(url: str, headers=None, timeout=15):
+    return json.loads(http_get(url, headers, timeout).decode("utf-8"))
+
 
 _WS = re.compile(r"\s+")
 
@@ -40,11 +63,7 @@ def _clean(text: str) -> str:
 
 
 def fetch_html(url: str) -> BeautifulSoup:
-    resp = _session.get(url, timeout=TIMEOUT)
-    resp.raise_for_status()
-    if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
-        resp.encoding = "utf-8"
-    return BeautifulSoup(resp.text, "html.parser")
+    return BeautifulSoup(http_get(url).decode("utf-8", "replace"), "html.parser")
 
 
 def infer_match_status(text: str) -> str:
@@ -55,6 +74,25 @@ def infer_match_status(text: str) -> str:
     if "انتهت المباراة" in text:
         return "finished"
     return "upcoming"
+
+
+_TIME = re.compile(r"(\d{1,2}:\d{2})\s*([صم])")
+_DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+
+
+def match_center(text: str, score: str) -> str:
+    if score:
+        return score
+    m = _TIME.search(text)
+    return f"{m.group(1)} {m.group(2)}" if m else "VS"
+
+
+def split_news(text: str):
+    """'Title 2026-12-14 summary...' -> (title, date, summary)."""
+    m = _DATE.search(text)
+    if not m:
+        return text, "", ""
+    return text[:m.start()].strip(), m.group(1), text[m.end():].strip()
 
 
 _SPLIT = re.compile(r"(?:الشوط الأول|الشوط الثاني|نهاية الشوط الأول|انتهت المباراة|\d+\s*-\s*\d+|\d{1,2}:\d{2}\s*[صم])")
@@ -100,18 +138,22 @@ def live_fetch_feed() -> dict:
                     seen.add(href)
                     t1, t2, sc = parse_match_text(txt)
                     out["matches"].append({"url": href, "text": txt, "team1": t1, "team2": t2,
-                                           "score": sc, "status": infer_match_status(txt)})
+                                           "score": sc, "center": match_center(txt, sc),
+                                           "status": infer_match_status(txt)})
             elif "/ar/news/" in href and "Download-Yalla-Shoot-App" not in href:
                 if len(txt) > 10:
                     seen.add(href)
-                    out["news"].append({"url": href, "title": txt})
+                    title, date, summary = split_news(txt)
+                    out["news"].append({"url": href, "title": title or txt, "date": date, "summary": summary})
             elif "/ar/video/" in href or "youtube.com/watch" in href or "/status/" in href:
                 seen.add(href)
                 out["videos"].append({"url": href, "title": txt or href})
             elif "/ar/player/" in href:
                 if txt:
                     seen.add(href)
-                    out["transfers"].append({"url": href, "title": txt})
+                    m = _DATE.search(txt)
+                    out["transfers"].append({"url": href, "title": _DATE.sub("", txt).strip(),
+                                             "date": m.group(1) if m else ""})
             elif "/ar/rank/" in href or "/ar/championship/" in href:
                 if txt:
                     seen.add(href)

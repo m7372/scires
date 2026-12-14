@@ -35,7 +35,7 @@ def shape_line(line: str) -> str:
         return line
 
 
-def ar(text, width_chars: int = 0) -> str:
+def ar(text, width_chars: int = 0, max_lines: int = 0) -> str:
     """Shape Arabic text. When width_chars is given, wrap lines *before*
     reordering so multi-line paragraphs read top-to-bottom correctly."""
     lines = []
@@ -44,4 +44,7 @@ def ar(text, width_chars: int = 0) -> str:
             lines.extend(textwrap.wrap(para, width_chars) or [""])
         else:
             lines.append(para)
+    if max_lines and len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip()[:max(1, width_chars - 2) if width_chars else None] + "…"
     return "\n".join(shape_line(x) for x in lines)
